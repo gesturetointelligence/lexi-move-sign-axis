@@ -1,0 +1,11 @@
+{
+  "name": "Sign Axis",
+  "slug": "sign-axis",
+  "description": "MediaPipe tracks the trained Lexi XYZ sign via live webcam to position and rotate a continuously cycling library of 3D objects.",
+  "date": "2026-12-05",
+  "authors": ["ravi"],
+  "medium": "interactive",
+  "tags": ["mediapipe", "gesture", "3d", "xyz", "hand-tracking", "webcam"],
+  "demo_url": "https://gesturetointelligence.github.io/lexi-move-sign-axis/",
+  "status": "active"
+}

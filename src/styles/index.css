@@ -1,0 +1,608 @@
+@font-face {
+  font-family: 'Founders Grotesk';
+  src: url('../assets/fonts/founders-grotesk-light.woff2') format('woff2');
+  font-weight: 300;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Founders Grotesk';
+  src: url('../assets/fonts/founders-grotesk-regular.woff2') format('woff2');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Founders Grotesk Mono';
+  src: url('../assets/fonts/founders-grotesk-mono-regular.woff2') format('woff2');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Inter Variable';
+  src: url('../assets/fonts/inter-variable.woff2') format('woff2');
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  --lexi-signal: #d0e62c;
+  --lexi-black: #151715;
+  --lexi-white: #f8f9f9;
+  --lexi-grey-400: #929693;
+  --lexi-grey-500: #7d827e;
+  --lexi-grey-700: #494c49;
+  --lexi-grey-900: #202220;
+  --lexi-border: rgba(125, 130, 126, 0.22);
+  --lexi-glass: rgba(21, 23, 21, 0.76);
+
+  --font-display: 'Founders Grotesk', system-ui, sans-serif;
+  --font-ui: 'Inter Variable', 'Inter', system-ui, sans-serif;
+  --font-mono: 'Founders Grotesk Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--lexi-black);
+  color: var(--lexi-white);
+  font-family: var(--font-ui);
+  -webkit-font-smoothing: antialiased;
+}
+
+.app-shell {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: grid;
+  background: var(--lexi-black);
+  overflow: hidden;
+}
+
+.app-shell.layout-split {
+  grid-template-columns: 1fr 1fr;
+  grid-template-rows: 1fr;
+}
+
+.app-shell.layout-pip,
+.app-shell.layout-stage {
+  grid-template-columns: 1fr;
+  grid-template-rows: 1fr;
+}
+
+/* Left / Primary 3D Stage */
+.stage-pane {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  background: var(--lexi-black);
+  overflow: hidden;
+  user-select: none;
+}
+
+.stage-canvas-host {
+  position: absolute;
+  inset: 0;
+  cursor: grab;
+}
+
+.stage-canvas-host:active {
+  cursor: grabbing;
+}
+
+/* Right / Webcam Feed Pane */
+.webcam-pane {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  background: #101210;
+  border-left: 1px solid var(--lexi-border);
+  overflow: hidden;
+}
+
+.app-shell.layout-pip .webcam-pane {
+  position: absolute;
+  right: 20px;
+  bottom: 84px;
+  width: min(320px, 34vw);
+  aspect-ratio: 4 / 3;
+  height: auto;
+  border: 1px solid var(--lexi-border);
+  border-radius: 12px;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
+  z-index: 15;
+}
+
+.app-shell.layout-stage .webcam-pane {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+  border: none;
+}
+
+.webcam-video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transform: scaleX(-1);
+}
+
+.webcam-overlay-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.webcam-fallback {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 28px;
+  text-align: center;
+  background: radial-gradient(circle at 50% 45%, #1d201d 0%, #111311 100%);
+}
+
+.webcam-fallback-title {
+  font-family: var(--font-mono);
+  font-size: 14px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--lexi-white);
+}
+
+.webcam-fallback-desc {
+  max-width: 300px;
+  font-size: 14px;
+  line-height: 1.45;
+  color: var(--lexi-grey-400);
+}
+
+/* Top HUD overlays */
+.stage-top-hud {
+  position: absolute;
+  top: 18px;
+  left: 20px;
+  right: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  pointer-events: none;
+  z-index: 10;
+}
+
+.object-readout {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  pointer-events: auto;
+  background: transparent;
+  border: none;
+  color: var(--lexi-white);
+  cursor: pointer;
+  padding: 4px 0;
+  font-family: var(--font-mono);
+  font-size: 14px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  opacity: 0.88;
+  transition: opacity 0.15s ease;
+}
+
+.object-readout:hover {
+  opacity: 1;
+}
+
+.object-index {
+  color: var(--lexi-grey-400);
+}
+
+.status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: var(--lexi-glass);
+  border: 1px solid var(--lexi-border);
+  backdrop-filter: blur(12px);
+  font-family: var(--font-mono);
+  font-size: 14px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--lexi-grey-400);
+  pointer-events: auto;
+  transition: border-color 0.2s ease, color 0.2s ease;
+}
+
+.status-pill.locked {
+  border-color: rgba(208, 230, 44, 0.55);
+  color: var(--lexi-signal);
+}
+
+.status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--lexi-grey-500);
+  transition: background 0.18s ease, box-shadow 0.18s ease;
+}
+
+.status-pill.locked .status-dot {
+  background: var(--lexi-signal);
+  box-shadow: 0 0 10px rgba(208, 230, 44, 0.85);
+}
+
+.confidence-meter {
+  color: var(--lexi-grey-400);
+  font-variant-numeric: tabular-nums;
+}
+
+.status-pill.locked .confidence-meter {
+  color: var(--lexi-white);
+}
+
+/* Webcam corner tag */
+.webcam-badge {
+  position: absolute;
+  top: 18px;
+  right: 20px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: var(--lexi-glass);
+  border: 1px solid var(--lexi-border);
+  backdrop-filter: blur(12px);
+  font-family: var(--font-mono);
+  font-size: 14px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--lexi-grey-400);
+  z-index: 10;
+}
+
+.webcam-badge.trained {
+  color: var(--lexi-white);
+}
+
+.webcam-badge-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--lexi-signal);
+}
+
+/* Trainer Card anchored cleanly at bottom of webcam pane */
+.trainer-card {
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  bottom: 84px;
+  padding: 16px 18px;
+  border-radius: 12px;
+  background: rgba(21, 23, 21, 0.9);
+  border: 1px solid rgba(208, 230, 44, 0.36);
+  backdrop-filter: blur(16px);
+  box-shadow: 0 20px 54px rgba(0, 0, 0, 0.55);
+  z-index: 25;
+}
+
+.trainer-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+
+.trainer-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.trainer-icon {
+  color: var(--lexi-signal);
+}
+
+.trainer-eyebrow {
+  font-family: var(--font-mono);
+  font-size: 14px;
+  letter-spacing: 0.08em;
+  color: var(--lexi-signal);
+}
+
+.trainer-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.trainer-diagram-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.triad-diagram {
+  width: 58px;
+  height: 58px;
+  flex-shrink: 0;
+  background: rgba(248, 249, 249, 0.04);
+  border: 1px solid var(--lexi-border);
+  border-radius: 8px;
+}
+
+.trainer-copy {
+  font-size: 14px;
+  line-height: 1.45;
+  color: var(--lexi-grey-400);
+}
+
+.trainer-copy strong {
+  color: var(--lexi-white);
+  font-weight: 500;
+}
+
+.inline-check {
+  display: inline;
+  vertical-align: -2px;
+  color: var(--lexi-signal);
+}
+
+.trainer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.progress-track {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(248, 249, 249, 0.12);
+  overflow: hidden;
+}
+
+.progress-fill {
+  height: 100%;
+  background: var(--lexi-signal);
+  border-radius: 999px;
+  transition: width 80ms linear;
+}
+
+.trainer-meta-row {
+  display: flex;
+  justify-content: space-between;
+  font-family: var(--font-mono);
+  font-size: 14px;
+  letter-spacing: 0.06em;
+  color: var(--lexi-grey-400);
+}
+
+/* Bottom floating control dock */
+.control-dock {
+  position: absolute;
+  left: 50%;
+  bottom: 18px;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  max-width: calc(100vw - 24px);
+  overflow-x: auto;
+  border-radius: 999px;
+  background: var(--lexi-glass);
+  border: 1px solid var(--lexi-border);
+  backdrop-filter: blur(16px);
+  z-index: 30;
+  scrollbar-width: none;
+}
+
+.control-dock::-webkit-scrollbar {
+  display: none;
+}
+
+.dock-divider {
+  width: 1px;
+  height: 20px;
+  background: var(--lexi-border);
+  flex-shrink: 0;
+  margin: 0 2px;
+}
+
+.btn-signal {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 34px;
+  padding: 0 14px;
+  border-radius: 999px;
+  border: none;
+  background: var(--lexi-signal);
+  color: var(--lexi-black);
+  font-family: var(--font-ui);
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: transform 0.12s ease, opacity 0.15s ease;
+}
+
+.btn-signal:hover:not(:disabled) {
+  opacity: 0.92;
+}
+
+.btn-signal:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.btn-signal:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.btn-ghost {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid var(--lexi-border);
+  background: rgba(248, 249, 249, 0.04);
+  color: var(--lexi-white);
+  font-family: var(--font-ui);
+  font-size: 14px;
+  font-weight: 400;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.btn-ghost:hover:not(:disabled) {
+  background: rgba(248, 249, 249, 0.1);
+}
+
+.btn-ghost:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.dock-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--lexi-grey-400);
+  font-family: var(--font-ui);
+  font-size: 14px;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.dock-btn:hover {
+  color: var(--lexi-white);
+  background: rgba(248, 249, 249, 0.07);
+}
+
+.dock-btn.active {
+  color: var(--lexi-white);
+  background: rgba(248, 249, 249, 0.11);
+  border-color: var(--lexi-border);
+}
+
+.dock-btn.signal {
+  color: var(--lexi-black);
+  background: var(--lexi-signal);
+  font-weight: 500;
+}
+
+.dock-btn.signal:hover {
+  opacity: 0.92;
+  background: var(--lexi-signal);
+  color: var(--lexi-black);
+}
+
+.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--lexi-grey-400);
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.icon-btn:hover {
+  color: var(--lexi-white);
+  background: rgba(248, 249, 249, 0.08);
+}
+
+.chrome-restore-btn {
+  position: absolute;
+  right: 16px;
+  bottom: 16px;
+  z-index: 30;
+  opacity: 0.35;
+  transition: opacity 0.2s ease;
+}
+
+.chrome-restore-btn:hover {
+  opacity: 1;
+}
+
+/* Portrait / Phone responsive split */
+@media (max-width: 820px) {
+  .app-shell.layout-split {
+    grid-template-columns: 1fr;
+    grid-template-rows: 54% 46%;
+  }
+
+  .webcam-pane {
+    border-left: none;
+    border-top: 1px solid var(--lexi-border);
+  }
+
+  .stage-top-hud {
+    top: 12px;
+    left: 14px;
+    right: 14px;
+  }
+
+  .webcam-badge {
+    top: 12px;
+    right: 14px;
+  }
+
+  .trainer-card {
+    bottom: 72px;
+    left: 12px;
+    right: 12px;
+    padding: 14px;
+  }
+
+  .control-dock {
+    bottom: 12px;
+    padding: 5px 6px;
+  }
+}
