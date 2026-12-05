@@ -70,25 +70,14 @@ body,
   position: relative;
   width: 100%;
   height: 100%;
-  display: grid;
   background: var(--lexi-black);
   overflow: hidden;
 }
 
-.app-shell.layout-split {
-  grid-template-columns: 1fr 1fr;
-  grid-template-rows: 1fr;
-}
-
-.app-shell.layout-pip,
-.app-shell.layout-stage {
-  grid-template-columns: 1fr;
-  grid-template-rows: 1fr;
-}
-
-/* Left / Primary 3D Stage */
+/* Full-bleed 3D Clay Stage */
 .stage-pane {
-  position: relative;
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
   background: var(--lexi-black);
@@ -106,36 +95,91 @@ body,
   cursor: grabbing;
 }
 
-/* Right / Webcam Feed Pane */
-.webcam-pane {
-  position: relative;
-  width: 100%;
-  height: 100%;
-  background: #101210;
-  border-left: 1px solid var(--lexi-border);
-  overflow: hidden;
-}
-
-.app-shell.layout-pip .webcam-pane {
-  position: absolute;
-  right: 20px;
-  bottom: 84px;
-  width: min(320px, 34vw);
+/* FaceTime-style Draggable Corner-Snapping Webcam PiP */
+.webcam-pip {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 248px;
   aspect-ratio: 4 / 3;
-  height: auto;
-  border: 1px solid var(--lexi-border);
-  border-radius: 12px;
-  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
-  z-index: 15;
+  border-radius: 18px;
+  overflow: hidden;
+  background: #101210;
+  border: 1.5px solid rgba(248, 249, 249, 0.14);
+  box-shadow:
+    0 20px 48px rgba(0, 0, 0, 0.56),
+    0 2px 8px rgba(0, 0, 0, 0.35);
+  z-index: 20;
+  touch-action: none;
+  user-select: none;
+  cursor: grab;
+  opacity: 0;
+  will-change: transform, width;
 }
 
-.app-shell.layout-stage .webcam-pane {
-  position: absolute;
-  width: 1px;
-  height: 1px;
+.webcam-pip.is-ready {
+  opacity: 1;
+}
+
+.webcam-pip.snapping {
+  transition:
+    transform 440ms cubic-bezier(0.22, 1.12, 0.36, 1),
+    width 300ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 220ms ease,
+    box-shadow 220ms ease,
+    opacity 200ms ease;
+}
+
+.webcam-pip.dragging {
+  cursor: grabbing;
+  box-shadow:
+    0 28px 68px rgba(0, 0, 0, 0.72),
+    0 4px 16px rgba(0, 0, 0, 0.45);
+  border-color: rgba(248, 249, 249, 0.3);
+  transition:
+    box-shadow 180ms ease,
+    border-color 180ms ease;
+}
+
+.webcam-pip.expanded {
+  width: min(360px, calc(100vw - 32px));
+}
+
+.webcam-pip.locked {
+  border-color: rgba(208, 230, 44, 0.65);
+  box-shadow:
+    0 20px 48px rgba(0, 0, 0, 0.56),
+    0 0 0 1px rgba(208, 230, 44, 0.22);
+}
+
+.webcam-pip.is-hidden {
   opacity: 0;
   pointer-events: none;
-  border: none;
+}
+
+.pip-drag-hint {
+  position: absolute;
+  top: 7px;
+  left: 50%;
+  transform: translateX(-50%);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 180ms ease;
+  z-index: 5;
+}
+
+.pip-drag-hint span {
+  display: block;
+  width: 32px;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(248, 249, 249, 0.42);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+}
+
+.webcam-pip:hover .pip-drag-hint,
+.webcam-pip.dragging .pip-drag-hint {
+  opacity: 1;
 }
 
 .webcam-video {
@@ -145,6 +189,7 @@ body,
   height: 100%;
   object-fit: cover;
   transform: scaleX(-1);
+  pointer-events: none;
 }
 
 .webcam-overlay-canvas {
@@ -162,33 +207,65 @@ body,
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 10px;
-  padding: 28px;
+  gap: 6px;
+  padding: 16px;
   text-align: center;
   background: radial-gradient(circle at 50% 45%, #1d201d 0%, #111311 100%);
 }
 
 .webcam-fallback-title {
   font-family: var(--font-mono);
-  font-size: 14px;
+  font-size: 12px;
   letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--lexi-white);
 }
 
 .webcam-fallback-desc {
-  max-width: 300px;
-  font-size: 14px;
-  line-height: 1.45;
+  font-size: 12px;
+  line-height: 1.4;
   color: var(--lexi-grey-400);
+}
+
+/* Subtle bottom-left status tag inside PiP */
+.pip-badge {
+  position: absolute;
+  left: 10px;
+  bottom: 9px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: rgba(21, 23, 21, 0.72);
+  border: 1px solid rgba(248, 249, 249, 0.12);
+  backdrop-filter: blur(8px);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--lexi-grey-400);
+  pointer-events: none;
+  z-index: 5;
+}
+
+.pip-badge.trained {
+  color: var(--lexi-white);
+}
+
+.pip-badge-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--lexi-signal);
 }
 
 /* Top HUD overlays */
 .stage-top-hud {
   position: absolute;
   top: 18px;
-  left: 20px;
-  right: 20px;
+  left: 22px;
+  right: 22px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -268,50 +345,19 @@ body,
   color: var(--lexi-white);
 }
 
-/* Webcam corner tag */
-.webcam-badge {
-  position: absolute;
-  top: 18px;
-  right: 20px;
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 12px;
-  border-radius: 999px;
-  background: var(--lexi-glass);
-  border: 1px solid var(--lexi-border);
-  backdrop-filter: blur(12px);
-  font-family: var(--font-mono);
-  font-size: 14px;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--lexi-grey-400);
-  z-index: 10;
-}
-
-.webcam-badge.trained {
-  color: var(--lexi-white);
-}
-
-.webcam-badge-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--lexi-signal);
-}
-
-/* Trainer Card anchored cleanly at bottom of webcam pane */
+/* Trainer Card floating cleanly above the bottom dock */
 .trainer-card {
-  position: absolute;
-  left: 16px;
-  right: 16px;
+  position: fixed;
+  left: 50%;
   bottom: 84px;
+  transform: translateX(-50%);
+  width: min(460px, calc(100vw - 28px));
   padding: 16px 18px;
-  border-radius: 12px;
-  background: rgba(21, 23, 21, 0.9);
+  border-radius: 14px;
+  background: rgba(21, 23, 21, 0.92);
   border: 1px solid rgba(208, 230, 44, 0.36);
   backdrop-filter: blur(16px);
-  box-shadow: 0 20px 54px rgba(0, 0, 0, 0.55);
+  box-shadow: 0 20px 54px rgba(0, 0, 0, 0.6);
   z-index: 25;
 }
 
@@ -410,7 +456,7 @@ body,
 
 /* Bottom floating control dock */
 .control-dock {
-  position: absolute;
+  position: fixed;
   left: 50%;
   bottom: 18px;
   transform: translateX(-50%);
@@ -559,7 +605,7 @@ body,
 }
 
 .chrome-restore-btn {
-  position: absolute;
+  position: fixed;
   right: 16px;
   bottom: 16px;
   z-index: 30;
@@ -571,16 +617,16 @@ body,
   opacity: 1;
 }
 
-/* Portrait / Phone responsive split */
-@media (max-width: 820px) {
-  .app-shell.layout-split {
-    grid-template-columns: 1fr;
-    grid-template-rows: 54% 46%;
+/* Portrait / Phone responsive PiP */
+@media (max-width: 720px) {
+  .webcam-pip {
+    width: 148px;
+    aspect-ratio: 3 / 4;
+    border-radius: 16px;
   }
 
-  .webcam-pane {
-    border-left: none;
-    border-top: 1px solid var(--lexi-border);
+  .webcam-pip.expanded {
+    width: 210px;
   }
 
   .stage-top-hud {
@@ -589,15 +635,8 @@ body,
     right: 14px;
   }
 
-  .webcam-badge {
-    top: 12px;
-    right: 14px;
-  }
-
   .trainer-card {
     bottom: 72px;
-    left: 12px;
-    right: 12px;
     padding: 14px;
   }
 

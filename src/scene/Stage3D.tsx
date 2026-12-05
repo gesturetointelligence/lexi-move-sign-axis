@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react'
 import * as THREE from 'three'
-import { buildObjectLibrary, type BuiltLibraryItem } from './objectLibrary'
+import { createClayObjectLibrary, type BuiltLibraryItem } from './objectLibrary'
 import type { LiveTrackingPacket } from '../tracking/types'
 
 interface Stage3DProps {
@@ -8,6 +8,7 @@ interface Stage3DProps {
   trackingRef: React.RefObject<LiveTrackingPacket>
   followPosition: boolean
   showStageAxes: boolean
+  onModelReady?: (index: number) => void
   onManualNudge?: () => void
 }
 
@@ -16,6 +17,7 @@ export function Stage3D({
   trackingRef,
   followPosition,
   showStageAxes,
+  onModelReady,
   onManualNudge,
 }: Stage3DProps) {
   const containerRef = useRef<HTMLDivElement>(null)
@@ -23,9 +25,11 @@ export function Stage3D({
   const axesHelperRef = useRef<THREE.Group | null>(null)
   const followPositionRef = useRef(followPosition)
   const activeIndexRef = useRef(activeIndex)
+  const onModelReadyRef = useRef(onModelReady)
 
   followPositionRef.current = followPosition
   activeIndexRef.current = activeIndex
+  onModelReadyRef.current = onModelReady
 
   // Update visible object instantaneously on cut (matching the superedit aesthetic)
   useEffect(() => {
@@ -49,12 +53,12 @@ export function Stage3D({
     scene.background = new THREE.Color(0x151715)
 
     const camera = new THREE.PerspectiveCamera(
-      36,
+      34,
       Math.max(container.clientWidth, 1) / Math.max(container.clientHeight, 1),
       0.1,
       50,
     )
-    camera.position.set(0, 0, 5.4)
+    camera.position.set(0, 0, 5.1)
 
     const renderer = new THREE.WebGLRenderer({
       antialias: true,
@@ -64,25 +68,33 @@ export function Stage3D({
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
     renderer.setSize(container.clientWidth, container.clientHeight)
     renderer.toneMapping = THREE.ACESFilmicToneMapping
-    renderer.toneMappingExposure = 1.06
+    renderer.toneMappingExposure = 1.04
     renderer.outputColorSpace = THREE.SRGBColorSpace
     container.appendChild(renderer.domElement)
 
-    // Studio clay lighting rig — sculptural contrast against Lexi Black #151715
-    const hemi = new THREE.HemisphereLight(0xffffff, 0x242824, 0.92)
+    // Gallery-grade sculptural clay lighting rig against Lexi Black #151715
+    const hemi = new THREE.HemisphereLight(0xfafbfa, 0x1d201d, 0.85)
     scene.add(hemi)
 
-    const key = new THREE.DirectionalLight(0xfffef9, 1.7)
-    key.position.set(3.8, 5.4, 4.8)
+    // Primary overhead softbox key
+    const key = new THREE.DirectionalLight(0xfffef8, 1.75)
+    key.position.set(3.6, 5.6, 4.6)
     scene.add(key)
 
-    const fill = new THREE.DirectionalLight(0xe5ece8, 0.62)
-    fill.position.set(-4.6, 1.4, 3.2)
+    // Subtle cool-neutral side fill so creases read with sculpted clay contrast
+    const fill = new THREE.DirectionalLight(0xdce2df, 0.55)
+    fill.position.set(-4.8, 1.2, 3.0)
     scene.add(fill)
 
-    const rim = new THREE.DirectionalLight(0xf6f8f4, 0.85)
-    rim.position.set(-1.5, 4.2, -5.0)
+    // Crisp rim light to separate white clay silhouette from dark background
+    const rim = new THREE.DirectionalLight(0xf6f8f4, 0.95)
+    rim.position.set(-1.8, 4.0, -5.2)
     scene.add(rim)
+
+    // Faint under-bounce so lower contours stay legible
+    const under = new THREE.DirectionalLight(0xd5dad6, 0.25)
+    under.position.set(0.5, -4.5, 2.2)
+    scene.add(under)
 
     // Root rig driven by MediaPipe hand pose (or pointer drag fallback)
     const rig = new THREE.Group()
@@ -107,8 +119,10 @@ export function Stage3D({
     rig.add(stageAxes)
     axesHelperRef.current = stageAxes
 
-    // Build all sculptural matte-white 3D objects once
-    const library = buildObjectLibrary()
+    // Load pure-clay GLB library
+    const library = createClayObjectLibrary((idx) => {
+      onModelReadyRef.current?.(idx)
+    })
     itemsRef.current = library.items
     for (let i = 0; i < library.items.length; i++) {
       library.items[i].meshGroup.visible = i === activeIndexRef.current
@@ -127,7 +141,7 @@ export function Stage3D({
     let lastX = 0
     let lastY = 0
     const manualQuat = new THREE.Quaternion().setFromEuler(
-      new THREE.Euler(0.18, -0.35, 0, 'YXZ'),
+      new THREE.Euler(0.14, -0.38, 0, 'YXZ'),
     )
     currentQuat.copy(manualQuat)
     rig.quaternion.copy(currentQuat)

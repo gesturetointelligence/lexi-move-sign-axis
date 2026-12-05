@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   ArrowsOutCardinal,
-  Columns,
   Crosshair,
   Cube,
   Eye,
@@ -11,10 +10,13 @@ import {
   Play,
   Shuffle,
   SkipForward,
+  VideoCamera,
+  VideoCameraSlash,
 } from '@phosphor-icons/react'
 import { Stage3D } from './scene/Stage3D'
 import { OBJECT_SPECS } from './scene/objectLibrary'
 import { WebcamOverlay } from './components/WebcamOverlay'
+import { FloatingWebcamPip } from './components/FloatingWebcamPip'
 import { TrainingPanel, type TrainingStep } from './components/TrainingPanel'
 import { useHandTracker } from './tracking/useHandTracker'
 import {
@@ -25,8 +27,6 @@ import {
 } from './tracking/lexiSignModel'
 import { averageQuaternions } from './tracking/handPose'
 import type { LiveTrackingPacket, TrainedSignModel } from './tracking/types'
-
-type LayoutMode = 'split' | 'pip' | 'stage'
 
 const CADENCE_PRESETS = [
   { label: '0.6s', ms: 600 },
@@ -48,6 +48,7 @@ const EMPTY_PACKET: LiveTrackingPacket = {
 export function App() {
   const videoRef = useRef<HTMLVideoElement>(null)
   const trackingRef = useRef<LiveTrackingPacket>(EMPTY_PACKET)
+  const readyIndicesRef = useRef<Set<number>>(new Set([0]))
 
   // Saved/trained Lexi Sign model
   const [trainedModel, setTrainedModel] = useState<TrainedSignModel | null>(() =>
@@ -57,17 +58,17 @@ export function App() {
     [number, number, number, number] | null
   >(null)
 
-  // Object cycling state — continuously changes through the library by default
+  // Object cycling state — continuously changes through loaded clay models
   const [activeIndex, setActiveIndex] = useState(0)
   const [autoCycle, setAutoCycle] = useState(true)
   const [cadenceIdx, setCadenceIdx] = useState(1) // 1.2s default
   const [shuffleMode, setShuffleMode] = useState(true)
 
-  // Tracking & layout controls
+  // Tracking & PiP controls
   const [followPosition, setFollowPosition] = useState(true)
   const [requireSignLock, setRequireSignLock] = useState(true)
   const [showStageAxes, setShowStageAxes] = useState(false)
-  const [layout, setLayout] = useState<LayoutMode>('split')
+  const [showPip, setShowPip] = useState(true)
   const [hideChrome, setHideChrome] = useState(false)
 
   // Live lightweight HUD telemetry (throttled ~12Hz so React stays ultra-light)
@@ -99,20 +100,24 @@ export function App() {
     neutralQuats: [],
   })
 
+  const handleModelReady = useCallback((idx: number) => {
+    readyIndicesRef.current.add(idx)
+  }, [])
+
   const stepNextObject = useCallback(() => {
     setActiveIndex((prev) => {
-      if (!shuffleMode || OBJECT_SPECS.length <= 2) {
-        return (prev + 1) % OBJECT_SPECS.length
+      const readyList = Array.from(readyIndicesRef.current).sort((a, b) => a - b)
+      if (readyList.length <= 1) return prev
+      if (!shuffleMode || readyList.length === 2) {
+        const curPos = readyList.indexOf(prev)
+        return readyList[(curPos + 1) % readyList.length]
       }
-      let next = prev
-      while (next === prev) {
-        next = Math.floor(Math.random() * OBJECT_SPECS.length)
-      }
-      return next
+      const candidates = readyList.filter((i) => i !== prev)
+      return candidates[Math.floor(Math.random() * candidates.length)]
     })
   }, [shuffleMode])
 
-  // Continuous cycling through the 3D object library
+  // Continuous cycling through the loaded 3D clay object library
   useEffect(() => {
     if (!autoCycle) return
     const ms = CADENCE_PRESETS[cadenceIdx].ms
@@ -141,7 +146,6 @@ export function App() {
       const now = performance.now()
       const sess = captureSessionRef.current
 
-      // Record training samples live from MediaPipe landmarks
       if (sess.mode !== 'idle') {
         const duration =
           sess.mode === 'positive' ? POSITIVE_CAPTURE_MS : NEGATIVE_CAPTURE_MS
@@ -151,7 +155,6 @@ export function App() {
         if (packet.detected && packet.classification && packet.pose) {
           if (sess.mode === 'positive') {
             sess.positiveFeatures.push(packet.classification.features)
-            // First 700ms defines the user's comfortable neutral upright orientation
             if (elapsed <= 700 || sess.neutralQuats.length < 6) {
               sess.neutralQuats.push(packet.pose.rawQuaternion)
             }
@@ -241,12 +244,12 @@ export function App() {
   }, [])
 
   const handleOpenTrainer = useCallback(() => {
-    if (layout === 'stage') setLayout('split')
+    setShowPip(true)
     setTrainingStep('intro')
     setTrainerOpen((v) => !v)
-  }, [layout])
+  }, [])
 
-  // Keyboard shortcuts for fast studio demos
+  // Keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
@@ -289,14 +292,15 @@ export function App() {
               : 'WAITING FOR HAND'
 
   return (
-    <main className={`app-shell layout-${layout}`}>
-      {/* Left / Primary 3D Sculptural Stage */}
+    <main className="app-shell">
+      {/* Full-bleed Sculptural Clay 3D Stage */}
       <section className="stage-pane" aria-label="3D Object Stage">
         <Stage3D
           activeIndex={activeIndex}
           trackingRef={trackingRef}
           followPosition={followPosition}
           showStageAxes={showStageAxes}
+          onModelReady={handleModelReady}
         />
 
         {!hideChrome && (
@@ -327,8 +331,12 @@ export function App() {
         )}
       </section>
 
-      {/* Right / Live Mirrored Webcam Feed */}
-      <section className="webcam-pane" aria-label="Live Webcam Feed">
+      {/* FaceTime-style Draggable Corner-Snapping Webcam PiP */}
+      <FloatingWebcamPip
+        expanded={trainerOpen}
+        locked={hudState.locked}
+        hidden={!showPip}
+      >
         <video
           ref={videoRef}
           className="webcam-video"
@@ -348,49 +356,46 @@ export function App() {
           <div className="webcam-fallback">
             <p className="webcam-fallback-title">
               {trackerStatus === 'error'
-                ? 'Camera Unavailable'
+                ? 'Camera Off'
                 : trackerStatus === 'requesting-camera'
-                  ? 'Requesting Webcam'
-                  : 'Loading Hand Tracker'}
+                  ? 'Allow Camera'
+                  : 'Loading Tracker'}
             </p>
             <p className="webcam-fallback-desc">
               {trackerStatus === 'error'
-                ? `${errorMessage || 'Allow webcam access to drive objects with your Lexi sign.'} Drag directly on the 3D stage to rotate manually.`
-                : 'Starting MediaPipe 3D hand landmark model...'}
+                ? errorMessage || 'Drag the 3D object directly.'
+                : 'Starting MediaPipe...'}
             </p>
           </div>
         )}
 
-        {!hideChrome && trackerStatus === 'ready' && layout === 'split' && (
-          <div className={`webcam-badge ${trainedModel ? 'trained' : ''}`}>
-            {trainedModel && <span className="webcam-badge-dot" />}
-            <span>
-              {trainedModel
-                ? `TRAINED · ${trainedModel.positiveSamples.length}F`
-                : 'BUILT-IN LEXI SIGN'}
-            </span>
+        {!hideChrome && trackerStatus === 'ready' && (
+          <div className={`pip-badge ${trainedModel ? 'trained' : ''}`}>
+            {trainedModel && <span className="pip-badge-dot" />}
+            <span>{trainedModel ? 'TRAINED' : 'BUILT-IN'}</span>
           </div>
         )}
+      </FloatingWebcamPip>
 
-        {trainerOpen && trackerStatus === 'ready' && (
-          <TrainingPanel
-            step={trainingStep}
-            progress={captureProgress}
-            sampleCount={capturedPosCount}
-            negativeCount={capturedNegCount}
-            handDetected={hudState.detected}
-            trainedModel={trainedModel}
-            onStartPositive={handleStartPositiveCapture}
-            onStartNegative={handleStartNegativeCapture}
-            onFinish={() => setTrainerOpen(false)}
-            onResetDefault={handleResetModel}
-            onClose={() => {
-              captureSessionRef.current.mode = 'idle'
-              setTrainerOpen(false)
-            }}
-          />
-        )}
-      </section>
+      {/* Guided Live Lexi Sign Trainer Card */}
+      {trainerOpen && trackerStatus === 'ready' && (
+        <TrainingPanel
+          step={trainingStep}
+          progress={captureProgress}
+          sampleCount={capturedPosCount}
+          negativeCount={capturedNegCount}
+          handDetected={hudState.detected}
+          trainedModel={trainedModel}
+          onStartPositive={handleStartPositiveCapture}
+          onStartNegative={handleStartNegativeCapture}
+          onFinish={() => setTrainerOpen(false)}
+          onResetDefault={handleResetModel}
+          onClose={() => {
+            captureSessionRef.current.mode = 'idle'
+            setTrainerOpen(false)
+          }}
+        />
+      )}
 
       {/* Floating Minimal Control Dock */}
       {!hideChrome ? (
@@ -487,15 +492,15 @@ export function App() {
 
           <button
             type="button"
-            className="dock-btn"
-            onClick={() =>
-              setLayout((m) =>
-                m === 'split' ? 'pip' : m === 'pip' ? 'stage' : 'split',
-              )
-            }
-            title="Switch layout: Split / PiP / Stage"
+            className={`dock-btn ${showPip ? 'active' : ''}`}
+            onClick={() => setShowPip((v) => !v)}
+            title="Show or hide floating webcam PiP"
           >
-            <Columns size={15} weight="bold" />
+            {showPip ? (
+              <VideoCamera size={15} weight="bold" />
+            ) : (
+              <VideoCameraSlash size={15} weight="bold" />
+            )}
           </button>
 
           <button
