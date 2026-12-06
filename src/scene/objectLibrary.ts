@@ -5,12 +5,11 @@ export interface LibraryObjectSpec {
   id: string
   name: string
   category: string
-  /** Optional static pure-clay GLB filename inside public/models/ */
-  glbFile?: string
+  glbFile: string
 }
 
 export const OBJECT_SPECS: LibraryObjectSpec[] = [
-  { id: 'xyz-axis', name: 'XYZ Axis', category: 'Primitive' },
+  { id: 'xyz-axis', name: 'XYZ Axis', category: 'Primitive', glbFile: 'xyz-axis.glb' },
   { id: 'porsche-911', name: '1975 Porsche 911', category: 'Vehicle', glbFile: 'porsche-911.glb' },
   { id: 'chess-set', name: 'Chess Set', category: 'Game', glbFile: 'chess-set.glb' },
   { id: 'sheen-chair', name: 'Lounge Chair', category: 'Furniture', glbFile: 'sheen-chair.glb' },
@@ -40,49 +39,8 @@ function createClayMaterial(): THREE.MeshStandardMaterial {
 }
 
 /**
- * Procedural Lexi XYZ triad (instantaneous object #01, zero network latency).
- */
-function buildXyzTriad(clay: THREE.MeshStandardMaterial): THREE.Group {
-  const g = new THREE.Group()
-  const r = 0.092
-  const len = 1.62
-
-  const corner = new THREE.Mesh(new THREE.SphereGeometry(r * 1.04, 28, 28), clay)
-  g.add(corner)
-
-  const makeArm = (dir: THREE.Vector3) => {
-    const armGroup = new THREE.Group()
-    const cyl = new THREE.Mesh(new THREE.CylinderGeometry(r, r, len, 28), clay)
-    cyl.position.y = len * 0.5
-    const cap = new THREE.Mesh(new THREE.SphereGeometry(r, 28, 28), clay)
-    cap.position.y = len
-    armGroup.add(cyl, cap)
-    armGroup.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.clone().normalize())
-    return armGroup
-  }
-
-  g.add(makeArm(new THREE.Vector3(0, 1, 0)))
-  g.add(makeArm(new THREE.Vector3(-1, 0, 0)))
-  g.add(makeArm(new THREE.Vector3(0, 0, 1)))
-
-  const box = new THREE.Box3().setFromObject(g)
-  const center = new THREE.Vector3()
-  box.getCenter(center)
-  g.position.sub(center)
-
-  const wrapper = new THREE.Group()
-  wrapper.add(g)
-  const sphere = new THREE.Sphere()
-  new THREE.Box3().setFromObject(wrapper).getBoundingSphere(sphere)
-  if (sphere.radius > 1e-4) {
-    wrapper.scale.setScalar(1.38 / sphere.radius)
-  }
-  return wrapper
-}
-
-/**
- * Creates the full 10-object clay library: XYZ Axis is ready synchronously, and all 9
- * stripped, simplified high-fidelity GLBs stream in parallel with unified studio clay shading.
+ * Loads all 10 stripped, pure-clay GLBs in parallel with unified studio clay shading.
+ * Zero textures, zero decals—pure sculptural form.
  */
 export function createClayObjectLibrary(onModelReady?: (index: number) => void): {
   items: BuiltLibraryItem[]
@@ -98,17 +56,6 @@ export function createClayObjectLibrary(onModelReady?: (index: number) => void):
     const holder = new THREE.Group()
     holder.name = spec.id
     holder.visible = false
-
-    if (!spec.glbFile) {
-      holder.add(buildXyzTriad(clay))
-      return {
-        id: spec.id,
-        name: spec.name,
-        category: spec.category,
-        meshGroup: holder,
-        ready: true,
-      }
-    }
 
     const item: BuiltLibraryItem = {
       id: spec.id,

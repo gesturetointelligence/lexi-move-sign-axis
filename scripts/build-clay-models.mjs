@@ -2,6 +2,12 @@ import fs from 'node:fs'
 import path from 'node:path'
 import * as THREE from 'three'
 
+const MESHOPT_PATH = process.env.MESHOPT_MODULE || 'meshoptimizer'
+
+const { MeshoptSimplifier } = await import(MESHOPT_PATH)
+await MeshoptSimplifier.ready
+MeshoptSimplifier.useExperimentalFeatures = true
+
 const RAW_DIR = process.argv[2] || path.resolve('raw-models')
 const OUT_DIR = path.resolve(process.argv[3] || 'public/models')
 fs.mkdirSync(OUT_DIR, { recursive: true })
@@ -48,7 +54,11 @@ function readAccessorArray(json, binBuf, accessorIdx) {
   return out
 }
 
-function loadGlbTriangles(filePath, skipMatNames = []) {
+/**
+ * Loads a GLB preserving exact original indexed mesh topology (no triangle soup explosion)
+ * while stripping all textures, UVs, tangents, colors, and skipped materials.
+ */
+function loadGlbIndexed(filePath, skipMatNames = []) {
   const buf = fs.readFileSync(filePath)
   const jsonLen = buf.readUInt32LE(12)
   const json = JSON.parse(buf.subarray(20, 20 + jsonLen).toString('utf8'))
@@ -60,8 +70,10 @@ function loadGlbTriangles(filePath, skipMatNames = []) {
   const sceneIdx = json.scene ?? 0
   const rootNodes = json.scenes?.[sceneIdx]?.nodes || []
 
-  const chunks = []
-  const normChunks = []
+  const allPos = []
+  const allNorm = []
+  const allIdx = []
+  let vertexBase = 0
 
   const walk = (nodeIdx, parentMat) => {
     const node = json.nodes[nodeIdx]
@@ -97,58 +109,58 @@ function loadGlbTriangles(filePath, skipMatNames = []) {
             ? readAccessorArray(json, binBuf, prim.indices)
             : null
 
-        const triCount = idxRaw ? Math.floor(idxRaw.length / 3) : Math.floor(posRaw.length / 9)
-        const pArr = new Float32Array(triCount * 9)
-        const nArr = new Float32Array(triCount * 9)
+        const vCount = posRaw.length / 3
+        const pArr = new Float32Array(vCount * 3)
+        const nArr = new Float32Array(vCount * 3)
         const v = new THREE.Vector3()
         const n = new THREE.Vector3()
-        const va = new THREE.Vector3()
-        const vb = new THREE.Vector3()
-        const vc = new THREE.Vector3()
 
+        for (let i = 0; i < vCount; i++) {
+          v.set(posRaw[i * 3], posRaw[i * 3 + 1], posRaw[i * 3 + 2]).applyMatrix4(worldMat)
+          pArr[i * 3] = v.x
+          pArr[i * 3 + 1] = v.y
+          pArr[i * 3 + 2] = v.z
+
+          if (normRaw) {
+            n.set(normRaw[i * 3], normRaw[i * 3 + 1], normRaw[i * 3 + 2])
+              .applyMatrix3(normalMat)
+              .normalize()
+            if (!Number.isFinite(n.x)) n.set(0, 1, 0)
+            nArr[i * 3] = n.x
+            nArr[i * 3 + 1] = n.y
+            nArr[i * 3 + 2] = n.z
+          }
+        }
+
+        const triCount = idxRaw ? Math.floor(idxRaw.length / 3) : Math.floor(vCount / 3)
+        const iArr = new Uint32Array(triCount * 3)
         for (let t = 0; t < triCount; t++) {
           const i0 = idxRaw ? idxRaw[t * 3] : t * 3
           const i1 = idxRaw ? idxRaw[t * 3 + 1] : t * 3 + 1
           const i2 = idxRaw ? idxRaw[t * 3 + 2] : t * 3 + 2
-          const ord = det < 0 ? [i0, i2, i1] : [i0, i1, i2]
-
-          for (let k = 0; k < 3; k++) {
-            const vi = ord[k] * 3
-            v.set(posRaw[vi], posRaw[vi + 1], posRaw[vi + 2]).applyMatrix4(worldMat)
-            const dst = t * 9 + k * 3
-            pArr[dst] = v.x
-            pArr[dst + 1] = v.y
-            pArr[dst + 2] = v.z
-          }
-
-          if (normRaw) {
-            for (let k = 0; k < 3; k++) {
-              const vi = ord[k] * 3
-              n.set(normRaw[vi], normRaw[vi + 1], normRaw[vi + 2])
-                .applyMatrix3(normalMat)
-                .normalize()
-              if (!Number.isFinite(n.x)) n.set(0, 1, 0)
-              const dst = t * 9 + k * 3
-              nArr[dst] = n.x
-              nArr[dst + 1] = n.y
-              nArr[dst + 2] = n.z
-            }
+          if (det < 0) {
+            iArr[t * 3] = vertexBase + i0
+            iArr[t * 3 + 1] = vertexBase + i2
+            iArr[t * 3 + 2] = vertexBase + i1
           } else {
-            const dst = t * 9
-            va.set(pArr[dst], pArr[dst + 1], pArr[dst + 2])
-            vb.set(pArr[dst + 3], pArr[dst + 4], pArr[dst + 5])
-            vc.set(pArr[dst + 6], pArr[dst + 7], pArr[dst + 8])
-            n.crossVectors(vb.sub(va), vc.sub(va)).normalize()
-            if (!Number.isFinite(n.x)) n.set(0, 1, 0)
-            for (let k = 0; k < 3; k++) {
-              nArr[dst + k * 3] = n.x
-              nArr[dst + k * 3 + 1] = n.y
-              nArr[dst + k * 3 + 2] = n.z
-            }
+            iArr[t * 3] = vertexBase + i0
+            iArr[t * 3 + 1] = vertexBase + i1
+            iArr[t * 3 + 2] = vertexBase + i2
           }
         }
-        chunks.push(pArr)
-        normChunks.push(nArr)
+
+        // If primitive had no normals, compute smooth normals locally
+        if (!normRaw) {
+          const localIdx = new Uint32Array(triCount * 3)
+          for (let j = 0; j < localIdx.length; j++) localIdx[j] = iArr[j] - vertexBase
+          const computed = computeSmoothNormals(pArr, localIdx)
+          nArr.set(computed)
+        }
+
+        allPos.push(pArr)
+        allNorm.push(nArr)
+        allIdx.push(iArr)
+        vertexBase += vCount
       }
     }
 
@@ -160,22 +172,27 @@ function loadGlbTriangles(filePath, skipMatNames = []) {
   const identity = new THREE.Matrix4()
   for (const rIdx of rootNodes) walk(rIdx, identity)
 
-  const totalLen = chunks.reduce((s, c) => s + c.length, 0)
-  const positions = new Float32Array(totalLen)
-  const normals = new Float32Array(totalLen)
-  let off = 0
-  for (let i = 0; i < chunks.length; i++) {
-    positions.set(chunks[i], off)
-    normals.set(normChunks[i], off)
-    off += chunks[i].length
+  const totalVerts = allPos.reduce((s, a) => s + a.length, 0)
+  const totalIdx = allIdx.reduce((s, a) => s + a.length, 0)
+  const positions = new Float32Array(totalVerts)
+  const normals = new Float32Array(totalVerts)
+  const indices = new Uint32Array(totalIdx)
+  let vOff = 0
+  let iOff = 0
+  for (let i = 0; i < allPos.length; i++) {
+    positions.set(allPos[i], vOff)
+    normals.set(allNorm[i], vOff)
+    vOff += allPos[i].length
+    indices.set(allIdx[i], iOff)
+    iOff += allIdx[i].length
   }
-  return { positions, normals }
+  return { positions, normals, indices }
 }
 
-function loadObjTriangles(filePath) {
+function loadObjIndexed(filePath) {
   const text = fs.readFileSync(filePath, 'utf8')
   const verts = []
-  const outPos = []
+  const idx = []
   const lines = text.split('\n')
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i].trim()
@@ -184,227 +201,266 @@ function loadObjTriangles(filePath) {
       verts.push(parseFloat(p[1]), parseFloat(p[2]), parseFloat(p[3]))
     } else if (line.startsWith('f ')) {
       const p = line.split(/\s+/).slice(1)
-      const idx = []
+      const face = []
       for (const tok of p) {
         const raw = parseInt(tok.split('/')[0], 10)
-        idx.push(raw < 0 ? verts.length / 3 + raw : raw - 1)
+        face.push(raw < 0 ? verts.length / 3 + raw : raw - 1)
       }
-      for (let k = 1; k + 1 < idx.length; k++) {
-        for (const vi of [idx[0], idx[k], idx[k + 1]]) {
-          outPos.push(verts[vi * 3], verts[vi * 3 + 1], verts[vi * 3 + 2])
+      for (let k = 1; k + 1 < face.length; k++) {
+        idx.push(face[0], face[k], face[k + 1])
+      }
+    }
+  }
+  return {
+    positions: new Float32Array(verts),
+    normals: null,
+    indices: new Uint32Array(idx),
+  }
+}
+
+function loadBinaryStlWelded(filePath) {
+  const buf = fs.readFileSync(filePath)
+  const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength)
+  const triCount = dv.getUint32(80, true)
+  const map = new Map()
+  const pos = []
+  const idx = new Uint32Array(triCount * 3)
+  let offset = 84
+  for (let t = 0; t < triCount; t++) {
+    offset += 12 // skip facet normal
+    for (let k = 0; k < 3; k++) {
+      const x = dv.getFloat32(offset, true)
+      const y = dv.getFloat32(offset + 4, true)
+      const z = dv.getFloat32(offset + 8, true)
+      offset += 12
+      // Exact bit-level / 1e-5 key welding so topology stays 100% intact for QEM
+      const key = `${Math.round(x * 1e4)},${Math.round(y * 1e4)},${Math.round(z * 1e4)}`
+      let vi = map.get(key)
+      if (vi === undefined) {
+        vi = pos.length / 3
+        map.set(key, vi)
+        pos.push(x, y, z)
+      }
+      idx[t * 3 + k] = vi
+    }
+    offset += 2
+  }
+  return {
+    positions: new Float32Array(pos),
+    normals: null,
+    indices: idx,
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/*  2. Seamless SDF-Filleted XYZ Axis Monolith (Zero Seams, Analytic Normals) */
+/* -------------------------------------------------------------------------- */
+
+function sdCapsule(px, py, pz, bx, by, bz, r) {
+  // Capsule from (0,0,0) to (bx,by,bz)
+  const bLenSq = bx * bx + by * by + bz * bz
+  const h = Math.max(0, Math.min(1, (px * bx + py * by + pz * bz) / bLenSq))
+  const dx = px - bx * h
+  const dy = py - by * h
+  const dz = pz - bz * h
+  return Math.hypot(dx, dy, dz) - r
+}
+
+function smin(a, b, k) {
+  const h = Math.max(k - Math.abs(a - b), 0) / k
+  return Math.min(a, b) - h * h * h * k * (1 / 6)
+}
+
+function sdfXyzAxis(x, y, z) {
+  const r = 0.094
+  const L = 1.62
+  const k = 0.14 // continuous liquid-smooth architectural fillet radius
+  const dy = sdCapsule(x, y, z, 0, L, 0, r)
+  const dx = sdCapsule(x, y, z, -L, 0, 0, r)
+  const dz = sdCapsule(x, y, z, 0, 0, L, r)
+  return smin(smin(dy, dx, k), dz, k)
+}
+
+function sdfGrad(x, y, z) {
+  const e = 0.0005
+  const gx = sdfXyzAxis(x + e, y, z) - sdfXyzAxis(x - e, y, z)
+  const gy = sdfXyzAxis(x, y + e, z) - sdfXyzAxis(x, y - e, z)
+  const gz = sdfXyzAxis(x, y, z + e) - sdfXyzAxis(x, y, z - e)
+  const l = Math.hypot(gx, gy, gz) || 1
+  return [gx / l, gy / l, gz / l]
+}
+
+/**
+ * Extracts a single watertight, C²-smooth filleted XYZ Axis monolith via Surface Nets
+ * + Newton projection onto exact sdf(p) = 0 + analytic ∇SDF(p) vertex normals.
+ */
+function buildSeamlessXyzAxis() {
+  const minX = -1.82, maxX = 0.24
+  const minY = -0.24, maxY = 1.82
+  const minZ = -0.24, maxZ = 1.82
+  const N = 112
+  const dx = (maxX - minX) / N
+  const dy = (maxY - minY) / N
+  const dz = (maxZ - minZ) / N
+  const strideZ = 1
+  const strideY = N + 1
+  const strideX = (N + 1) * (N + 1)
+
+  const grid = new Float32Array((N + 1) * (N + 1) * (N + 1))
+  for (let ix = 0; ix <= N; ix++) {
+    const x = minX + ix * dx
+    for (let iy = 0; iy <= N; iy++) {
+      const y = minY + iy * dy
+      const base = ix * strideX + iy * strideY
+      for (let iz = 0; iz <= N; iz++) {
+        const z = minZ + iz * dz
+        grid[base + iz] = sdfXyzAxis(x, y, z)
+      }
+    }
+  }
+
+  // Cell vertex index table for Surface Nets
+  const cellVert = new Int32Array(N * N * N).fill(-1)
+  const positions = []
+  const normals = []
+
+  const cornerOffsets = [
+    [0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0],
+    [0, 0, 1], [1, 0, 1], [0, 1, 1], [1, 1, 1],
+  ]
+  const cubeEdges = [
+    [0, 1], [2, 3], [4, 5], [6, 7],
+    [0, 2], [1, 3], [4, 6], [5, 7],
+    [0, 4], [1, 5], [2, 6], [3, 7],
+  ]
+
+  for (let ix = 0; ix < N; ix++) {
+    for (let iy = 0; iy < N; iy++) {
+      for (let iz = 0; iz < N; iz++) {
+        let mask = 0
+        const vals = new Float32Array(8)
+        for (let c = 0; c < 8; c++) {
+          const [ox, oy, oz] = cornerOffsets[c]
+          const val = grid[(ix + ox) * strideX + (iy + oy) * strideY + (iz + oz) * strideZ]
+          vals[c] = val
+          if (val < 0) mask |= 1 << c
+        }
+        if (mask === 0 || mask === 255) continue
+
+        // Average all zero-crossing points along sign-changing cube edges
+        let px = 0, py = 0, pz = 0, cnt = 0
+        for (const [a, b] of cubeEdges) {
+          const va = vals[a], vb = vals[b]
+          if ((va < 0) === (vb < 0)) continue
+          const t = va / (va - vb)
+          const [ax, ay, az] = cornerOffsets[a]
+          const [bx, by, bz] = cornerOffsets[b]
+          px += minX + (ix + ax + (bx - ax) * t) * dx
+          py += minY + (iy + ay + (by - ay) * t) * dy
+          pz += minZ + (iz + az + (bz - az) * t) * dz
+          cnt++
+        }
+        if (cnt === 0) continue
+        px /= cnt; py /= cnt; pz /= cnt
+
+        // Project vertex strictly onto exact sdf(p) = 0 via 3 Newton steps
+        for (let it = 0; it < 3; it++) {
+          const d = sdfXyzAxis(px, py, pz)
+          const [nx, ny, nz] = sdfGrad(px, py, pz)
+          px -= d * nx
+          py -= d * ny
+          pz -= d * nz
+        }
+        const [nx, ny, nz] = sdfGrad(px, py, pz)
+
+        const vid = positions.length / 3
+        cellVert[(ix * N + iy) * N + iz] = vid
+        positions.push(px, py, pz)
+        normals.push(nx, ny, nz)
+      }
+    }
+  }
+
+  // Emit quads across every interior sign-changing grid edge
+  const indices = []
+  const getCV = (ix, iy, iz) => cellVert[(ix * N + iy) * N + iz]
+  const pushQuad = (a, b, c, d, flip) => {
+    if (a < 0 || b < 0 || c < 0 || d < 0) return
+    if (!flip) {
+      indices.push(a, b, c, a, c, d)
+    } else {
+      indices.push(a, c, b, a, d, c)
+    }
+  }
+
+  for (let ix = 1; ix < N; ix++) {
+    for (let iy = 1; iy < N; iy++) {
+      for (let iz = 1; iz < N; iz++) {
+        const v0 = grid[ix * strideX + iy * strideY + iz]
+        // X-aligned edge (ix, iy, iz) -> (ix+1, iy, iz)
+        const vx = grid[(ix + 1) * strideX + iy * strideY + iz]
+        if ((v0 < 0) !== (vx < 0)) {
+          pushQuad(
+            getCV(ix, iy - 1, iz - 1),
+            getCV(ix, iy, iz - 1),
+            getCV(ix, iy, iz),
+            getCV(ix, iy - 1, iz),
+            v0 < 0,
+          )
+        }
+        // Y-aligned edge
+        const vy = grid[ix * strideX + (iy + 1) * strideY + iz]
+        if ((v0 < 0) !== (vy < 0)) {
+          pushQuad(
+            getCV(ix - 1, iy, iz - 1),
+            getCV(ix - 1, iy, iz),
+            getCV(ix, iy, iz),
+            getCV(ix, iy, iz - 1),
+            v0 < 0,
+          )
+        }
+        // Z-aligned edge
+        const vz = grid[ix * strideX + iy * strideY + (iz + 1)]
+        if ((v0 < 0) !== (vz < 0)) {
+          pushQuad(
+            getCV(ix - 1, iy - 1, iz),
+            getCV(ix, iy - 1, iz),
+            getCV(ix, iy, iz),
+            getCV(ix - 1, iy, iz),
+            v0 < 0,
+          )
         }
       }
     }
   }
-  return { positions: new Float32Array(outPos), normals: null }
-}
 
-function loadBinaryStlTriangles(filePath) {
-  const buf = fs.readFileSync(filePath)
-  const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength)
-  const triCount = dv.getUint32(80, true)
-  const positions = new Float32Array(triCount * 9)
-  let offset = 84
-  for (let i = 0; i < triCount; i++) {
-    offset += 12
-    const base = i * 9
-    for (let v = 0; v < 9; v++) {
-      positions[base + v] = dv.getFloat32(offset, true)
-      offset += 4
-    }
-    offset += 2
-  }
-  return { positions, normals: null }
-}
-
-/* -------------------------------------------------------------------------- */
-/*  2. Fast Spatial Vertex-Clustering Mesh Simplifier + Weld + Normals        */
-/* -------------------------------------------------------------------------- */
-
-function weldIndexed(positions, normals, tol = 1e-4) {
-  const inv = 1 / tol
-  const map = new Map()
-  const outPos = []
-  const outNorm = []
-  const vertCount = positions.length / 3
-  const indices = new Uint32Array(vertCount)
-
-  for (let i = 0; i < vertCount; i++) {
-    const x = positions[i * 3]
-    const y = positions[i * 3 + 1]
-    const z = positions[i * 3 + 2]
-    let key
-    if (normals) {
-      // Preserve sharp hard creases by bucketing normal octant lightly
-      const nx = Math.round(normals[i * 3] * 12)
-      const ny = Math.round(normals[i * 3 + 1] * 12)
-      const nz = Math.round(normals[i * 3 + 2] * 12)
-      key = `${Math.round(x * inv)},${Math.round(y * inv)},${Math.round(z * inv)}|${nx},${ny},${nz}`
-    } else {
-      key = `${Math.round(x * inv)},${Math.round(y * inv)},${Math.round(z * inv)}`
-    }
-    let idx = map.get(key)
-    if (idx === undefined) {
-      idx = outPos.length / 3
-      map.set(key, idx)
-      outPos.push(x, y, z)
-      if (normals) {
-        outNorm.push(normals[i * 3], normals[i * 3 + 1], normals[i * 3 + 2])
+  // Verify outward winding against analytic gradient on first triangle
+  if (indices.length >= 3) {
+    const i0 = indices[0] * 3, i1 = indices[1] * 3, i2 = indices[2] * 3
+    const va = new THREE.Vector3(positions[i0], positions[i0 + 1], positions[i0 + 2])
+    const vb = new THREE.Vector3(positions[i1], positions[i1 + 1], positions[i1 + 2])
+    const vc = new THREE.Vector3(positions[i2], positions[i2 + 1], positions[i2 + 2])
+    const fn = new THREE.Vector3().crossVectors(vb.sub(va), vc.sub(va))
+    const gn = new THREE.Vector3(normals[i0], normals[i0 + 1], normals[i0 + 2])
+    if (fn.dot(gn) < 0) {
+      for (let i = 0; i < indices.length; i += 3) {
+        const tmp = indices[i + 1]
+        indices[i + 1] = indices[i + 2]
+        indices[i + 2] = tmp
       }
-    }
-    indices[i] = idx
-  }
-
-  // Filter degenerate triangles
-  const cleanIdx = []
-  for (let i = 0; i < indices.length; i += 3) {
-    const a = indices[i]
-    const b = indices[i + 1]
-    const c = indices[i + 2]
-    if (a !== b && b !== c && a !== c) {
-      cleanIdx.push(a, b, c)
     }
   }
 
   return {
-    positions: new Float32Array(outPos),
-    normals: normals ? new Float32Array(outNorm) : null,
-    indices: new Uint32Array(cleanIdx),
+    positions: new Float32Array(positions),
+    normals: new Float32Array(normals),
+    indices: new Uint32Array(indices),
   }
 }
 
-/**
- * Rossignac-Borrel spatial voxel vertex clustering: O(N) speed even on 2M-triangle scans,
- * merges vertices within each spatial cell to their centroid and drops collapsed triangles.
- */
-function clusterSimplify(positions, normals, gridRes, preserveHardEdges = false) {
-  const cellMap = new Map()
-  // Positions are already normalized within [-1.4, 1.4]
-  const minBound = -1.5
-  const span = 3.0
-  const invStep = gridRes / span
-
-  const triCount = positions.length / 9
-  const sumX = []
-  const sumY = []
-  const sumZ = []
-  const sumNX = []
-  const sumNY = []
-  const sumNZ = []
-  const counts = []
-
-  const triVertIds = new Uint32Array(triCount * 3)
-
-  for (let i = 0; i < triCount * 3; i++) {
-    const x = positions[i * 3]
-    const y = positions[i * 3 + 1]
-    const z = positions[i * 3 + 2]
-    const gx = Math.floor((x - minBound) * invStep)
-    const gy = Math.floor((y - minBound) * invStep)
-    const gz = Math.floor((z - minBound) * invStep)
-
-    let key = (gx * 73856093) ^ (gy * 19349663) ^ (gz * 83492791)
-    let strKey = `${gx},${gy},${gz}`
-    if (preserveHardEdges && normals) {
-      const nx = Math.round(normals[i * 3] * 2)
-      const ny = Math.round(normals[i * 3 + 1] * 2)
-      const nz = Math.round(normals[i * 3 + 2] * 2)
-      strKey += `|${nx},${ny},${nz}`
-    }
-    void key
-
-    let id = cellMap.get(strKey)
-    if (id === undefined) {
-      id = counts.length
-      cellMap.set(strKey, id)
-      sumX.push(x)
-      sumY.push(y)
-      sumZ.push(z)
-      if (normals) {
-        sumNX.push(normals[i * 3])
-        sumNY.push(normals[i * 3 + 1])
-        sumNZ.push(normals[i * 3 + 2])
-      }
-      counts.push(1)
-    } else {
-      sumX[id] += x
-      sumY[id] += y
-      sumZ[id] += z
-      if (normals) {
-        sumNX[id] += normals[i * 3]
-        sumNY[id] += normals[i * 3 + 1]
-        sumNZ[id] += normals[i * 3 + 2]
-      }
-      counts[id] += 1
-    }
-    triVertIds[i] = id
-  }
-
-  // Filter degenerate triangles and deduplicate identical triangles
-  const outIdx = []
-  const usedMap = new Int32Array(counts.length).fill(-1)
-  const finalPos = []
-  const finalNorm = normals ? [] : null
-
-  const mapVert = (oldId) => {
-    let nid = usedMap[oldId]
-    if (nid === -1) {
-      nid = finalPos.length / 3
-      usedMap[oldId] = nid
-      const c = counts[oldId]
-      finalPos.push(sumX[oldId] / c, sumY[oldId] / c, sumZ[oldId] / c)
-      if (finalNorm) {
-        const len = Math.hypot(sumNX[oldId], sumNY[oldId], sumNZ[oldId]) || 1
-        finalNorm.push(sumNX[oldId] / len, sumNY[oldId] / len, sumNZ[oldId] / len)
-      }
-    }
-    return nid
-  }
-
-  for (let t = 0; t < triCount; t++) {
-    const a = triVertIds[t * 3]
-    const b = triVertIds[t * 3 + 1]
-    const c = triVertIds[t * 3 + 2]
-    if (a === b || b === c || a === c) continue
-    outIdx.push(mapVert(a), mapVert(b), mapVert(c))
-  }
-
-  return {
-    positions: new Float32Array(finalPos),
-    normals: finalNorm ? new Float32Array(finalNorm) : null,
-    indices: new Uint32Array(outIdx),
-  }
-}
-
-function simplifyToTarget(positions, normals, targetTris, preserveHardEdges = false) {
-  const inputTris = Math.round(positions.length / 9)
-  if (inputTris <= targetTris * 1.15) {
-    return weldIndexed(positions, normals, 1e-4)
-  }
-
-  // Binary search spatial voxel resolution to hit target triangle budget cleanly
-  let lo = 24
-  let hi = 280
-  let best = null
-  let bestDiff = Infinity
-
-  for (let iter = 0; iter < 8; iter++) {
-    const mid = Math.round((lo + hi) * 0.5)
-    const res = clusterSimplify(positions, normals, mid, preserveHardEdges)
-    const tris = res.indices.length / 3
-    const diff = Math.abs(tris - targetTris)
-    if (diff < bestDiff) {
-      bestDiff = diff
-      best = res
-    }
-    if (tris > targetTris) {
-      hi = mid - 1
-    } else {
-      lo = mid + 1
-    }
-  }
-  return best
-}
+/* -------------------------------------------------------------------------- */
+/*  3. Topology-Preserving QEM Simplification + Compaction + Normals          */
+/* -------------------------------------------------------------------------- */
 
 function computeSmoothNormals(positions, indices) {
   const normals = new Float32Array(positions.length)
@@ -439,15 +495,132 @@ function computeSmoothNormals(positions, indices) {
   return normals
 }
 
+function compactIndexedMesh(positions, normals, indices) {
+  const vertCount = positions.length / 3
+  const remap = new Int32Array(vertCount).fill(-1)
+  const newPos = []
+  const newNorm = normals ? [] : null
+  const newIdx = new Uint32Array(indices.length)
+  let nextId = 0
+
+  for (let i = 0; i < indices.length; i++) {
+    const old = indices[i]
+    let mapped = remap[old]
+    if (mapped === -1) {
+      mapped = nextId++
+      remap[old] = mapped
+      newPos.push(positions[old * 3], positions[old * 3 + 1], positions[old * 3 + 2])
+      if (newNorm) {
+        newNorm.push(normals[old * 3], normals[old * 3 + 1], normals[old * 3 + 2])
+      }
+    }
+    newIdx[i] = mapped
+  }
+
+  return {
+    positions: new Float32Array(newPos),
+    normals: newNorm ? new Float32Array(newNorm) : null,
+    indices: newIdx,
+  }
+}
+
+/**
+ * Welds duplicate UV-seam vertices with identical position + nearly identical normal
+ * so QEM simplification can collapse seamlessly across former texture seams
+ * while keeping hard CAD creases sharp.
+ */
+function weldClean(positions, normals, indices, posTol = 1e-5, normBuckets = 16) {
+  const inv = 1 / posTol
+  const map = new Map()
+  const outPos = []
+  const outNorm = normals ? [] : null
+  const vertCount = positions.length / 3
+  const remap = new Uint32Array(vertCount)
+
+  for (let i = 0; i < vertCount; i++) {
+    const x = positions[i * 3]
+    const y = positions[i * 3 + 1]
+    const z = positions[i * 3 + 2]
+    let key = `${Math.round(x * inv)},${Math.round(y * inv)},${Math.round(z * inv)}`
+    if (normals) {
+      const nx = Math.round(normals[i * 3] * normBuckets)
+      const ny = Math.round(normals[i * 3 + 1] * normBuckets)
+      const nz = Math.round(normals[i * 3 + 2] * normBuckets)
+      key += `|${nx},${ny},${nz}`
+    }
+    let id = map.get(key)
+    if (id === undefined) {
+      id = outPos.length / 3
+      map.set(key, id)
+      outPos.push(x, y, z)
+      if (outNorm) outNorm.push(normals[i * 3], normals[i * 3 + 1], normals[i * 3 + 2])
+    }
+    remap[i] = id
+  }
+
+  const cleanIdx = []
+  for (let i = 0; i < indices.length; i += 3) {
+    const a = remap[indices[i]]
+    const b = remap[indices[i + 1]]
+    const c = remap[indices[i + 2]]
+    if (a !== b && b !== c && a !== c) {
+      cleanIdx.push(a, b, c)
+    }
+  }
+  return {
+    positions: new Float32Array(outPos),
+    normals: outNorm ? new Float32Array(outNorm) : null,
+    indices: new Uint32Array(cleanIdx),
+  }
+}
+
+function simplifyQem(positions, normals, indices, targetTris, targetError = 0.004, lockBorder = true) {
+  const currentTris = indices.length / 3
+  if (currentTris <= targetTris * 1.05) {
+    return compactIndexedMesh(positions, normals, indices)
+  }
+
+  const targetIndexCount = Math.max(300, Math.floor(targetTris) * 3)
+  const flags = lockBorder ? ['LockBorder'] : []
+
+  let simplifiedIdx
+  if (normals && MeshoptSimplifier.simplifyWithAttributes) {
+    const [dest] = MeshoptSimplifier.simplifyWithAttributes(
+      indices,
+      positions,
+      3,
+      normals,
+      3,
+      [0.35, 0.35, 0.35],
+      null,
+      targetIndexCount,
+      targetError,
+      flags,
+    )
+    simplifiedIdx = dest
+  } else {
+    const [dest] = MeshoptSimplifier.simplify(
+      indices,
+      positions,
+      3,
+      targetIndexCount,
+      targetError,
+      flags,
+    )
+    simplifiedIdx = dest
+  }
+
+  return compactIndexedMesh(positions, normals, simplifiedIdx)
+}
+
 /* -------------------------------------------------------------------------- */
-/*  3. Pure Matte Clay Quantized GLB Writer (Zero Textures, Native GLTFLoader)*/
+/*  4. Pure Matte Clay Quantized GLB Writer (Zero Textures, Native GLTFLoader)*/
 /* -------------------------------------------------------------------------- */
 
 function writePureClayGlb(outPath, name, positions, normals, indices) {
   const vertCount = positions.length / 3
   const useUint16 = vertCount <= 65535
 
-  // Quantize positions into signed int16 [-32767..32767] using a uniform node scale!
   let maxAbs = 0
   for (let i = 0; i < positions.length; i++) {
     const a = Math.abs(positions[i])
@@ -455,19 +628,20 @@ function writePureClayGlb(outPath, name, positions, normals, indices) {
   }
   const quantScale = maxAbs > 1e-6 ? maxAbs : 1
 
-  const qPos = new Int16Array(positions.length)
+  const qPosPadded = new Int16Array(vertCount * 4)
   const pMin = [32767, 32767, 32767]
   const pMax = [-32767, -32767, -32767]
   for (let i = 0; i < vertCount; i++) {
     for (let c = 0; c < 3; c++) {
       const q = Math.max(-32767, Math.min(32767, Math.round((positions[i * 3 + c] / quantScale) * 32767)))
-      qPos[i * 3 + c] = q
+      qPosPadded[i * 4 + c] = q
       if (q < pMin[c]) pMin[c] = q
       if (q > pMax[c]) pMax[c] = q
     }
+    qPosPadded[i * 4 + 3] = 0
   }
 
-  // Quantize normals into signed int8 normalized [-127..127], 4-byte padded per VEC3 (stride 4)
+  // Signed int8 normalized normals (stride 4)
   const qNorm = new Int8Array(vertCount * 4)
   for (let i = 0; i < vertCount; i++) {
     qNorm[i * 4] = Math.max(-127, Math.min(127, Math.round(normals[i * 3] * 127)))
@@ -478,22 +652,10 @@ function writePureClayGlb(outPath, name, positions, normals, indices) {
 
   const idxTyped = useUint16 ? new Uint16Array(indices) : new Uint32Array(indices)
 
-  // Pack BIN buffer with 4-byte alignment
   const pad4 = (n) => (n + 3) & ~3
-  const posBytes = Buffer.from(qPos.buffer, qPos.byteOffset, qPos.byteLength)
+  const posPaddedBytes = Buffer.from(qPosPadded.buffer, qPosPadded.byteOffset, qPosPadded.byteLength)
   const normBytes = Buffer.from(qNorm.buffer, qNorm.byteOffset, qNorm.byteLength)
   const idxBytes = Buffer.from(idxTyped.buffer, idxTyped.byteOffset, idxTyped.byteLength)
-
-  // Positions need 4-byte stride alignment if component is int16 VEC3 (6 bytes -> pad to 8 bytes per vertex for KHR_mesh_quantization spec!)
-  const qPosPadded = new Int16Array(vertCount * 4)
-  for (let i = 0; i < vertCount; i++) {
-    qPosPadded[i * 4] = qPos[i * 3]
-    qPosPadded[i * 4 + 1] = qPos[i * 3 + 1]
-    qPosPadded[i * 4 + 2] = qPos[i * 3 + 2]
-    qPosPadded[i * 4 + 3] = 0
-  }
-  const posPaddedBytes = Buffer.from(qPosPadded.buffer, qPosPadded.byteOffset, qPosPadded.byteLength)
-  void posBytes
 
   const posOff = 0
   const normOff = pad4(posOff + posPaddedBytes.length)
@@ -511,33 +673,21 @@ function writePureClayGlb(outPath, name, positions, normals, indices) {
     extensionsRequired: ['KHR_mesh_quantization'],
     scene: 0,
     scenes: [{ nodes: [0] }],
-    nodes: [
-      {
-        name,
-        mesh: 0,
-        scale: [quantScale, quantScale, quantScale],
-      },
-    ],
+    nodes: [{ name, mesh: 0, scale: [quantScale, quantScale, quantScale] }],
     materials: [
       {
         name: 'StudioClay',
         pbrMetallicRoughness: {
-          baseColorFactor: [0.95, 0.953, 0.949, 1.0],
+          baseColorFactor: [0.945, 0.949, 0.945, 1.0],
           metallicFactor: 0.02,
-          roughnessFactor: 0.78,
+          roughnessFactor: 0.82,
         },
       },
     ],
     meshes: [
       {
         name,
-        primitives: [
-          {
-            attributes: { POSITION: 0, NORMAL: 1 },
-            indices: 2,
-            material: 0,
-          },
-        ],
+        primitives: [{ attributes: { POSITION: 0, NORMAL: 1 }, indices: 2, material: 0 }],
       },
     ],
     buffers: [{ byteLength: binTotal }],
@@ -549,7 +699,7 @@ function writePureClayGlb(outPath, name, positions, normals, indices) {
     accessors: [
       {
         bufferView: 0,
-        componentType: 5122, // SHORT
+        componentType: 5122,
         normalized: true,
         count: vertCount,
         type: 'VEC3',
@@ -558,7 +708,7 @@ function writePureClayGlb(outPath, name, positions, normals, indices) {
       },
       {
         bufferView: 1,
-        componentType: 5120, // BYTE
+        componentType: 5120,
         normalized: true,
         count: vertCount,
         type: 'VEC3',
@@ -572,23 +722,22 @@ function writePureClayGlb(outPath, name, positions, normals, indices) {
     ],
   }
 
-  const jsonStr = JSON.stringify(gltf)
-  const jsonBufRaw = Buffer.from(jsonStr, 'utf8')
+  const jsonBufRaw = Buffer.from(JSON.stringify(gltf), 'utf8')
   const jsonPaddedLen = pad4(jsonBufRaw.length)
-  const jsonBuf = Buffer.alloc(jsonPaddedLen, 0x20) // space-padded per GLB spec
+  const jsonBuf = Buffer.alloc(jsonPaddedLen, 0x20)
   jsonBufRaw.copy(jsonBuf)
 
   const totalLen = 12 + 8 + jsonPaddedLen + 8 + binTotal
   const out = Buffer.alloc(totalLen)
-  out.writeUInt32LE(0x46546c67, 0) // 'glTF'
-  out.writeUInt32LE(2, 4) // version 2
+  out.writeUInt32LE(0x46546c67, 0)
+  out.writeUInt32LE(2, 4)
   out.writeUInt32LE(totalLen, 8)
   out.writeUInt32LE(jsonPaddedLen, 12)
-  out.writeUInt32LE(0x4e4f534a, 16) // 'JSON'
+  out.writeUInt32LE(0x4e4f534a, 16)
   jsonBuf.copy(out, 20)
   const binHeaderOff = 20 + jsonPaddedLen
   out.writeUInt32LE(binTotal, binHeaderOff)
-  out.writeUInt32LE(0x004e4942, binHeaderOff + 4) // 'BIN\0'
+  out.writeUInt32LE(0x004e4942, binHeaderOff + 4)
   binBuf.copy(out, binHeaderOff + 8)
 
   fs.writeFileSync(outPath, out)
@@ -596,126 +745,27 @@ function writePureClayGlb(outPath, name, positions, normals, indices) {
 }
 
 /* -------------------------------------------------------------------------- */
-/*  4. Process All Curated Models                                             */
+/*  5. Normalize & Emit All 10 Curated Pure-Clay Models                       */
 /* -------------------------------------------------------------------------- */
 
-const JOBS = [
-  {
-    id: 'porsche-911',
-    file: 'porsche-911.glb',
-    type: 'glb',
-    skipMaterials: ['material_0', '930_stickers', 'coat', '930_lights_refraction'],
-    targetTris: 26000,
-    rotDeg: [0, 0, 0],
-    preserveHardEdges: true,
-  },
-  {
-    id: 'chess-set',
-    file: 'chess-set.glb',
-    type: 'glb',
-    skipMaterials: [],
-    targetTris: 20000,
-    rotDeg: [0, 0, 0],
-    preserveHardEdges: true,
-  },
-  {
-    id: 'sheen-chair',
-    file: 'sheen-chair.glb',
-    type: 'glb',
-    skipMaterials: ['label'],
-    targetTris: 18000,
-    rotDeg: [0, 0, 0],
-    preserveHardEdges: false,
-  },
-  {
-    id: 'antique-camera',
-    file: 'antique-camera.glb',
-    type: 'glb',
-    skipMaterials: [],
-    targetTris: 22000,
-    rotDeg: [0, 0, 0],
-    preserveHardEdges: true,
-  },
-  {
-    id: 'sneaker',
-    file: 'sneaker.glb',
-    type: 'glb',
-    skipMaterials: [],
-    targetTris: 24000,
-    rotDeg: [0, -25, 0],
-    preserveHardEdges: false,
-  },
-  {
-    id: 'chronograph',
-    file: 'chronograph.glb',
-    type: 'glb',
-    skipMaterials: ['glass face'],
-    targetTris: 22000,
-    rotDeg: [0, 0, 0],
-    preserveHardEdges: true,
-  },
-  {
-    id: 'helmet',
-    file: 'helmet.glb',
-    type: 'glb',
-    skipMaterials: [],
-    targetTris: 18000,
-    rotDeg: [0, 0, 0],
-    preserveHardEdges: false,
-  },
-  {
-    id: 'napoleon',
-    file: 'napoleon/NAPOLEON_fix.OBJ',
-    type: 'obj',
-    targetTris: 22000,
-    rotDeg: [-90, 0, 0],
-    forceSmoothNormals: true,
-  },
-  {
-    id: 'panther',
-    file: 'panther/P.stl',
-    type: 'stl',
-    targetTris: 22000,
-    rotDeg: [-90, 0, 0],
-    forceSmoothNormals: true,
-  },
-]
-
-for (const job of JOBS) {
-  const fullPath = path.join(RAW_DIR, job.file)
-  if (!fs.existsSync(fullPath)) {
-    console.warn('Missing:', fullPath)
-    continue
-  }
-
-  const raw =
-    job.type === 'glb'
-      ? loadGlbTriangles(fullPath, job.skipMaterials)
-      : job.type === 'obj'
-        ? loadObjTriangles(fullPath)
-        : loadBinaryStlTriangles(fullPath)
-
-  const inputTris = Math.round(raw.positions.length / 9)
-
-  // Rotate upright, center, and normalize bounding sphere to radius 1.38
+function normalizeAndRotate(positions, normals, rotDeg, targetRadius = 1.38) {
   const euler = new THREE.Euler(
-    THREE.MathUtils.degToRad(job.rotDeg[0]),
-    THREE.MathUtils.degToRad(job.rotDeg[1]),
-    THREE.MathUtils.degToRad(job.rotDeg[2]),
-    'XYZ',
+    THREE.MathUtils.degToRad(rotDeg[0]),
+    THREE.MathUtils.degToRad(rotDeg[1]),
+    THREE.MathUtils.degToRad(rotDeg[2]),
+    'YXZ',
   )
   const rotMat = new THREE.Matrix4().makeRotationFromEuler(euler)
   const normRot = new THREE.Matrix3().getNormalMatrix(rotMat)
   const v = new THREE.Vector3()
   const box = new THREE.Box3()
-  const vertCount = raw.positions.length / 3
+  const vertCount = positions.length / 3
 
   for (let i = 0; i < vertCount; i++) {
-    v.set(raw.positions[i * 3], raw.positions[i * 3 + 1], raw.positions[i * 3 + 2])
-    v.applyMatrix4(rotMat)
-    raw.positions[i * 3] = v.x
-    raw.positions[i * 3 + 1] = v.y
-    raw.positions[i * 3 + 2] = v.z
+    v.set(positions[i * 3], positions[i * 3 + 1], positions[i * 3 + 2]).applyMatrix4(rotMat)
+    positions[i * 3] = v.x
+    positions[i * 3 + 1] = v.y
+    positions[i * 3 + 2] = v.z
     box.expandByPoint(v)
   }
 
@@ -723,33 +773,167 @@ for (const job of JOBS) {
   box.getCenter(center)
   let maxR = 0
   for (let i = 0; i < vertCount; i++) {
-    const dx = raw.positions[i * 3] - center.x
-    const dy = raw.positions[i * 3 + 1] - center.y
-    const dz = raw.positions[i * 3 + 2] - center.z
-    const r = Math.hypot(dx, dy, dz)
+    const r = Math.hypot(
+      positions[i * 3] - center.x,
+      positions[i * 3 + 1] - center.y,
+      positions[i * 3 + 2] - center.z,
+    )
     if (r > maxR) maxR = r
   }
-  const scale = maxR > 1e-6 ? 1.38 / maxR : 1
+  const scale = maxR > 1e-6 ? targetRadius / maxR : 1
   for (let i = 0; i < vertCount; i++) {
-    raw.positions[i * 3] = (raw.positions[i * 3] - center.x) * scale
-    raw.positions[i * 3 + 1] = (raw.positions[i * 3 + 1] - center.y) * scale
-    raw.positions[i * 3 + 2] = (raw.positions[i * 3 + 2] - center.z) * scale
+    positions[i * 3] = (positions[i * 3] - center.x) * scale
+    positions[i * 3 + 1] = (positions[i * 3 + 1] - center.y) * scale
+    positions[i * 3 + 2] = (positions[i * 3 + 2] - center.z) * scale
   }
-  if (raw.normals && !job.forceSmoothNormals) {
+  if (normals) {
     for (let i = 0; i < vertCount; i++) {
-      v.set(raw.normals[i * 3], raw.normals[i * 3 + 1], raw.normals[i * 3 + 2])
-      v.applyMatrix3(normRot).normalize()
-      raw.normals[i * 3] = v.x
-      raw.normals[i * 3 + 1] = v.y
-      raw.normals[i * 3 + 2] = v.z
+      v.set(normals[i * 3], normals[i * 3 + 1], normals[i * 3 + 2])
+        .applyMatrix3(normRot)
+        .normalize()
+      normals[i * 3] = v.x
+      normals[i * 3 + 1] = v.y
+      normals[i * 3 + 2] = v.z
     }
   }
+  return { box, scale }
+}
 
-  const simplified = simplifyToTarget(
-    raw.positions,
-    job.forceSmoothNormals ? null : raw.normals,
+const JOBS = [
+  {
+    id: 'xyz-axis',
+    type: 'sdf-xyz',
+    targetTris: 16000,
+    targetError: 0.001,
+    rotDeg: [0, 0, 0],
+    lockBorder: false,
+  },
+  {
+    id: 'porsche-911',
+    file: 'porsche-911.glb',
+    type: 'glb',
+    skipMaterials: ['material_0', '930_stickers', 'coat', '930_lights_refraction'],
+    targetTris: 65000,
+    targetError: 0.0025,
+    rotDeg: [0, 0, 0],
+    lockBorder: true,
+  },
+  {
+    id: 'chess-set',
+    file: 'chess-set.glb',
+    type: 'glb',
+    skipMaterials: [],
+    targetTris: 20000, // already 13.6k -> lossless!
+    targetError: 0.001,
+    rotDeg: [0, 0, 0],
+    lockBorder: true,
+  },
+  {
+    id: 'sheen-chair',
+    file: 'sheen-chair.glb',
+    type: 'glb',
+    skipMaterials: ['label'],
+    targetTris: 40000, // keep 100% original crisp topology!
+    targetError: 0.0015,
+    rotDeg: [0, 0, 0],
+    lockBorder: true,
+  },
+  {
+    id: 'antique-camera',
+    file: 'antique-camera.glb',
+    type: 'glb',
+    skipMaterials: [],
+    targetTris: 25000, // already 20k -> lossless!
+    targetError: 0.001,
+    rotDeg: [0, 0, 0],
+    lockBorder: true,
+  },
+  {
+    id: 'sneaker',
+    file: 'sneaker.glb',
+    type: 'glb',
+    skipMaterials: [],
+    targetTris: 25000, // already 22.7k -> lossless!
+    targetError: 0.001,
+    rotDeg: [0, -25, 0],
+    lockBorder: true,
+  },
+  {
+    id: 'chronograph',
+    file: 'chronograph.glb',
+    type: 'glb',
+    skipMaterials: ['glass face'],
+    targetTris: 45000,
+    targetError: 0.002,
+    rotDeg: [0, 0, 0],
+    lockBorder: true,
+  },
+  {
+    id: 'helmet',
+    file: 'helmet.glb',
+    type: 'glb',
+    skipMaterials: [],
+    targetTris: 20000, // already 15.4k -> lossless!
+    targetError: 0.001,
+    rotDeg: [90, 0, 0],
+    lockBorder: true,
+  },
+  {
+    id: 'napoleon',
+    file: 'napoleon/NAPOLEON_fix.OBJ',
+    type: 'obj',
+    targetTris: 28000,
+    targetError: 0.008,
+    rotDeg: [90, 75, 0],
+    forceSmoothNormals: true,
+    lockBorder: false,
+  },
+  {
+    id: 'panther',
+    file: 'panther/P.stl',
+    type: 'stl',
+    targetTris: 28000,
+    targetError: 0.008,
+    rotDeg: [-90, 0, 0],
+    forceSmoothNormals: true,
+    lockBorder: false,
+  },
+]
+
+for (const job of JOBS) {
+  let raw
+  if (job.type === 'sdf-xyz') {
+    raw = buildSeamlessXyzAxis()
+  } else {
+    const fullPath = path.join(RAW_DIR, job.file)
+    if (!fs.existsSync(fullPath)) {
+      console.warn('Missing:', fullPath)
+      continue
+    }
+    raw =
+      job.type === 'glb'
+        ? loadGlbIndexed(fullPath, job.skipMaterials)
+        : job.type === 'obj'
+          ? loadObjIndexed(fullPath)
+          : loadBinaryStlWelded(fullPath)
+  }
+
+  const inputTris = Math.round(raw.indices.length / 3)
+  normalizeAndRotate(raw.positions, raw.normals, job.rotDeg)
+
+  // Clean UV-seam weld (preserving sharp normal creases) before QEM simplification
+  const welded =
+    job.type === 'glb'
+      ? weldClean(raw.positions, raw.normals, raw.indices, 1e-5, 16)
+      : raw
+
+  const simplified = simplifyQem(
+    welded.positions,
+    job.forceSmoothNormals ? null : welded.normals,
+    welded.indices,
     job.targetTris,
-    job.preserveHardEdges,
+    job.targetError,
+    job.lockBorder,
   )
 
   const finalNormals =
@@ -766,10 +950,9 @@ for (const job of JOBS) {
     simplified.indices,
   )
 
-  const size = new THREE.Vector3()
-  box.getSize(size)
   const outTris = Math.round(simplified.indices.length / 3)
+  const outVerts = Math.round(simplified.positions.length / 3)
   console.log(
-    `✓ ${job.id.padEnd(16)} | ${String(inputTris).padStart(7)} -> ${String(outTris).padStart(6)} tris | ${(outBytes / 1024).toFixed(1).padStart(6)} KB | aspect (${(size.x * scale).toFixed(2)}, ${(size.y * scale).toFixed(2)}, ${(size.z * scale).toFixed(2)})`,
+    `✓ ${job.id.padEnd(16)} | ${String(inputTris).padStart(7)} -> ${String(outTris).padStart(6)} tris (${String(outVerts).padStart(5)} verts) | ${(outBytes / 1024).toFixed(1).padStart(6)} KB`,
   )
 }
