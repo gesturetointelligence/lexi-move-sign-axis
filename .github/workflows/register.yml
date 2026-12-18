@@ -1,13 +1,21 @@
 name: Register Move
 
+# Copies this repo's lexi-play.json into the Play registry
+# (gesturetointelligence/lexi-play, moves/<slug>.json). That commit
+# redeploys play.lexi.me. Auth: PLAY_REGISTRY_TOKEN org secret, a
+# fine-grained token with Contents read/write on lexi-play only.
+
 on:
   push:
     branches: [main]
     paths:
       - 'lexi-play.json'
+  workflow_dispatch:
 
 jobs:
   register:
+    # Repos made from the template get their own name, so this only skips the template itself.
+    if: github.repository != 'gesturetointelligence/lexi-move-template'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -18,53 +26,41 @@ jobs:
             const m = require('./lexi-play.json');
             const required = ['name','slug','description','date','authors','medium','status'];
             const missing = required.filter(f => !m[f]);
-            if (missing.length) { console.error('Missing fields:', missing); process.exit(1); }
+            if (missing.length) { console.error('Missing fields:', missing.join(', ')); process.exit(1); }
+            if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(m.slug)) { console.error('slug must be lowercase and hyphenated:', m.slug); process.exit(1); }
+            if (!/^\d{4}-\d{2}-\d{2}$/.test(m.date)) { console.error('date must be YYYY-MM-DD:', m.date); process.exit(1); }
+            if (!Array.isArray(m.authors) || !m.authors.length) { console.error('authors must be a non-empty array'); process.exit(1); }
+            if (!['interactive','visual','code','mixed'].includes(m.medium)) { console.error('medium must be interactive, visual, code or mixed:', m.medium); process.exit(1); }
+            if (!['active','archived'].includes(m.status)) { console.error('status must be active or archived:', m.status); process.exit(1); }
+            const entry = {
+              slug: m.slug, name: m.name, description: m.description, date: m.date,
+              authors: m.authors, medium: m.medium, tags: m.tags || [],
+              demo_url: m.demo_url || '',
+              repo_url: 'https://github.com/' + process.env.GITHUB_REPOSITORY,
+              status: m.status,
+            };
+            require('fs').writeFileSync('entry.json', JSON.stringify(entry, null, 2) + '\n');
             console.log('Valid:', m.name);
           "
 
-      - name: Upsert to Supabase
+      - name: Write to the Play registry
         env:
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          GH_TOKEN: ${{ secrets.PLAY_REGISTRY_TOKEN }}
         run: |
-          MANIFEST=$(cat lexi-play.json)
-          REPO_URL="https://github.com/${{ github.repository }}"
-          README_URL="https://github.com/${{ github.repository }}#readme"
+          SLUG=$(node -p "require('./entry.json').slug")
+          API="repos/gesturetointelligence/lexi-play/contents/moves/${SLUG}.json"
 
-          PAYLOAD=$(node -e "
-            const m = JSON.parse(process.argv[1]);
-            console.log(JSON.stringify({
-              slug: m.slug,
-              name: m.name,
-              description: m.description,
-              date: m.date,
-              authors: m.authors,
-              medium: m.medium,
-              tags: m.tags || [],
-              demo_url: m.demo_url || '',
-              repo_url: process.argv[2],
-              readme_url: process.argv[3],
-              status: m.status || 'active',
-              updated_at: new Date().toISOString()
-            }));
-          " "$MANIFEST" "$REPO_URL" "$README_URL")
-
-          echo "Payload: $PAYLOAD"
-
-          RESPONSE=$(curl -s -w "\n%{http_code}" -X POST "${SUPABASE_URL}/rest/v1/moves?on_conflict=slug" \
-            -H "apikey: ${SUPABASE_SERVICE_KEY}" \
-            -H "Authorization: Bearer ${SUPABASE_SERVICE_KEY}" \
-            -H "Content-Type: application/json" \
-            -H "Prefer: resolution=merge-duplicates" \
-            -d "$PAYLOAD")
-
-          HTTP_CODE=$(echo "$RESPONSE" | tail -1)
-          BODY=$(echo "$RESPONSE" | sed '$d')
-
-          echo "HTTP $HTTP_CODE"
-          echo "Response: $BODY"
-
-          if [ "$HTTP_CODE" -ge 400 ]; then
-            echo "::error::Supabase upsert failed with HTTP $HTTP_CODE: $BODY"
-            exit 1
+          SHA=""
+          if CURRENT=$(gh api "$API" 2>/dev/null); then
+            SHA=$(echo "$CURRENT" | jq -r .sha)
+            if [ "$(echo "$CURRENT" | jq -r .content | base64 -d)" = "$(cat entry.json)" ]; then
+              echo "Registry already has this entry; nothing to do."
+              exit 0
+            fi
           fi
+
+          gh api -X PUT "$API" \
+            -f message="Register Move: ${SLUG}" \
+            -f content="$(base64 -w0 entry.json)" \
+            ${SHA:+-f sha="$SHA"} \
+            -q '.commit.html_url'
